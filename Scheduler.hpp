@@ -21,6 +21,9 @@ public:
     void PeriodicCheck(Time_t now);
     void Shutdown(Time_t now);
     void TaskComplete(Time_t now, TaskId_t task_id);
+    void updateUtil(double update, MachineId_t id);
+    MachineId_t findMachine(VMInfo_t vm, MachineId_t m);
+    void OnMachineReady(Time_t time, MachineId_t machine_id);
 private:
     vector<VMId_t> vms;
     vector<MachineId_t> machines;
