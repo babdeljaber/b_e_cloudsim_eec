@@ -5,7 +5,7 @@
 //  Created by ELMOOTAZBELLAH ELNOZAHY on 10/20/24.
 //
 
-// SLA Priority
+// original algo
 
 #include "Scheduler.hpp"
 #include <algorithm>
@@ -13,46 +13,17 @@
 static bool migrating = false;
 static unsigned active_machines = 16;
 
-
-
-struct QueuedTask {
+struct TaskMemoryEntry {
     TaskId_t id;
     unsigned memory;
-    SLAType_t sla;
-    Time_t arrival_time;
+
+    // Overloading the > operator for descending sort
+    bool operator>(const TaskMemoryEntry& other) const {
+        return memory > other.memory;
+    }
 };
 
-static int SLARank(SLAType_t sla) {
-    // smaller rank = higher priority in sorting
-    switch (sla) {
-        case SLA0: return 0;
-        case SLA1: return 1;
-        case SLA2: return 2;
-        case SLA3: return 3;
-        default:   return 4;
-    }
-}
-
-static bool CompareQueuedTasks(const QueuedTask& a, const QueuedTask& b) {
-    int rank_a = SLARank(a.sla);
-    int rank_b = SLARank(b.sla);
-
-    if (rank_a != rank_b) {
-        return rank_a < rank_b;   // SLA0 before SLA1 before SLA2 before SLA3
-    }
-
-    // FIFO inside same SLA level
-    if (a.arrival_time != b.arrival_time) {
-        return a.arrival_time < b.arrival_time;
-    }
-
-    // optional tie-breaker for determinism
-    return a.id < b.id;
-}
-
-std::vector<QueuedTask> task_queue;
-
-// std::vector<TaskMemoryEntry> task_queue;
+std::vector<TaskMemoryEntry> task_queue;
 
 void Scheduler::Init() {
     // Find the parameters of the clusters
@@ -65,6 +36,7 @@ void Scheduler::Init() {
     // 
     
     
+    // testing
     active_machines = Machine_GetTotal();
     SimOutput("Scheduler::Init(): Total number of machines is " + to_string(Machine_GetTotal()), 3);
     SimOutput("Scheduler::Init(): Initializing scheduler", 1);
@@ -75,8 +47,6 @@ void Scheduler::Init() {
     vms.clear();
     task_queue.clear();
 
-    // for(unsigned i = 0; i < active_machines; i++)
-    //     vms.push_back(VM_Create(LINUX, X86));
 
     for(unsigned i = 0; i < active_machines; i++) {
         // Getting a machine
@@ -84,8 +54,6 @@ void Scheduler::Init() {
         MachineId_t machine_id = MachineId_t(i);
         machines.push_back(machine_id);
 
-        // MachineInfo_t info = Machine_GetInfo(machine_id);
-        // vms[i] = VM_Create(info.type, info.cpu);
     }    
     
 
@@ -133,7 +101,7 @@ void Scheduler::NewTask(Time_t now, TaskId_t task_id) {
     unsigned fewest_tasks = 0xFFFFFFFF; //placeholder
     // unsigned highest_leftover_mem = -1;
     int best_vm = -1; //placeholder
-    int highest_score = -1000000000;
+    bool best_has_gpu = false;
     //First look for best VM to put task in
     for (int i = 0; i < vms.size(); i++) {
         //Get the VMs info
@@ -151,75 +119,51 @@ void Scheduler::NewTask(Time_t now, TaskId_t task_id) {
             //If it's asleep, or overcommitted, skip it. It's obviously not the best
             continue;
         }
+
         if (machine_info.active_tasks >= machine_info.num_cpus) continue;
 
-        int score = 0;
+        bool has_gpu = machine_info.gpus;
 
-        // prefer GPU machines for GPU-capable tasks
-        if (GPU_Capable && machine_info.gpus) score += 1000;
-
-        // prefer less loaded machines
-        score -= machine_info.active_tasks * 10;
-
-        // prefer higher performance for SLA0/SLA1
-        if ((sla_type == SLA0 || sla_type == SLA1) && machine_info.performance[0] >= 1000) score += 100;
-
-
-        if (machine_info.p_state != P0 && (sla_type == SLA0 || sla_type == SLA1)) {
-            Machine_SetCorePerformance(machine_info.machine_id, 0, P0);
-        }
-
-        if (score > highest_score) {
-            highest_score = score;
+        if (best_vm == -1 ||
+            (GPU_Capable && has_gpu && !best_has_gpu) ||
+            (has_gpu == best_has_gpu && machine_info.active_tasks < fewest_tasks)) {
             best_vm = i;
+            fewest_tasks = machine_info.active_tasks;
+            best_has_gpu = has_gpu;
         }
-    
     }
 
     if (best_vm != -1) {
         //There was a VM deemed compatible, thus add the task to that VM
-        Priority_t priority;
-        if (sla_type == SLA0 || sla_type == SLA1) {
-            priority = HIGH_PRIORITY;
-        } else if (sla_type == SLA2) {
-            priority = MID_PRIORITY;
-        } else {
-            priority = LOW_PRIORITY;
-        }
-        VM_AddTask(vms[best_vm], task_id, priority);
+        VM_AddTask(vms[best_vm], task_id, (Priority_t) GetTaskPriority(task_id));
         return;
     }
 
     //Otherwise, there's no compatible VM. Create one on machine that is least loaded
+    fewest_tasks = 0xFFFFFFFF; //placeholder, reset
+    // highest_leftover_mem = -1;
     MachineId_t best_machine = 0xFFFFFFFF; //placeholder
-    unsigned best_load = 0xFFFFFFFF;
-    highest_score = -1000000000;
-
-    for (int i = 0; i < (int)machines.size(); i++) {
+    best_has_gpu = false;
+    for (int i = 0; i < machines.size(); i++) {
+        //Get the machine's info
         MachineInfo_t machine_info = Machine_GetInfo(machines[i]);
-        int score = 0;
 
-        if (machine_info.cpu != cpu_type) continue;
-        if (machine_info.s_state != S0) continue;
-        if (machine_info.memory_used + memory + VM_MEMORY_OVERHEAD > machine_info.memory_size) continue;
-        if (machine_info.active_tasks >= machine_info.num_cpus) continue;
-
-        if (GPU_Capable && machine_info.gpus) score += 1000;
-
-        // prefer less loaded machines
-        score -= machine_info.active_tasks * 10;
-
-        // prefer higher performance for SLA0/SLA1
-        if ((sla_type == SLA0 || sla_type == SLA1) && machine_info.performance[0] >= 1000) score += 100;
-
-        if (machine_info.p_state != P0 && (sla_type == SLA0 || sla_type == SLA1)) {
-            Machine_SetCorePerformance(machine_info.machine_id, 0, P0);
+        //Check compatibility between CPU and VM type
+        if (machine_info.cpu != cpu_type || machine_info.s_state != S0 || machine_info.memory_used + memory + VM_MEMORY_OVERHEAD> machine_info.memory_size) {
+            //If it's not compatible, or asleep, or overcommitted, skip it
+            continue;
         }
 
+        if (machine_info.active_tasks >= machine_info.num_cpus) continue;
 
-        if (score > highest_score){
-            highest_score = score;
+        bool has_gpu = machine_info.gpus;
+
+        if (best_vm == -1 ||
+            (GPU_Capable && has_gpu && !best_has_gpu) ||
+            (has_gpu == best_has_gpu && machine_info.active_tasks < fewest_tasks)) {
             best_machine = machines[i];
+            fewest_tasks = machine_info.active_tasks;
+            best_has_gpu = has_gpu;
         }
     }
 
@@ -230,26 +174,16 @@ void Scheduler::NewTask(Time_t now, TaskId_t task_id) {
         vms.push_back(new_vm); //Add VM to list of VMs
 
         VM_Attach(new_vm, best_machine);
-        Priority_t priority;
-        if (sla_type == SLA0 || sla_type == SLA1) {
-            priority = HIGH_PRIORITY;
-        } else if (sla_type == SLA2) {
-            priority = MID_PRIORITY;
-        } else {
-            priority = LOW_PRIORITY;
-        }
 
         //Add the task to the newly attached VM
-        VM_AddTask(new_vm, task_id, priority);
+        VM_AddTask(new_vm, task_id, (Priority_t) GetTaskPriority(task_id));
         return;
     }
     
 
     //If we reach this point, nothing is available, so we have to queue the task
-
-    task_queue.push_back({task_id, memory, sla_type, now});
-    std::sort(task_queue.begin(), task_queue.end(), CompareQueuedTasks);
-
+    task_queue.push_back({task_id, memory});
+    std::sort(task_queue.begin(), task_queue.end(), std::greater<TaskMemoryEntry>());
 }
 
 void Scheduler::PeriodicCheck(Time_t now) {
@@ -257,6 +191,11 @@ void Scheduler::PeriodicCheck(Time_t now) {
     // SchedulerCheck is called periodically by the simulator to allow you to monitor, make decisions, adjustments, etc.
     // Unlike the other invocations of the scheduler, this one doesn't report any specific event
     // Recommendation: Take advantage of this function to do some monitoring and adjustments as necessary
+
+    if (task_queue.size() == 0) {
+        //No tasks waiting, so nothing to do
+        return;
+    }
 
     bool working = true; //Flag to indicate if we were able to assign a task in this check. If not, we should stop trying to assign tasks until the next check to avoid infinite loops
     while (task_queue.size() > 0 && working) {
@@ -285,12 +224,11 @@ void Scheduler::PeriodicCheck(Time_t now) {
         unsigned fewest_tasks = 0xFFFFFFFF; //placeholder
         // unsigned highest_leftover_mem = -1;
         int best_vm = -1; //placeholder
-        int highest_score = -1000000000;
+        bool best_has_gpu = false;
         //First look for best VM to put task in
         for (int i = 0; i < vms.size(); i++) {
             //Get the VMs info
             VMInfo_t vm_info = VM_GetInfo(vms[i]);
-            int score = 0;
 
             //Check compatibility between CPU and VM type
             if (vm_info.cpu != cpu_type || vm_info.vm_type != vm_type) {
@@ -304,19 +242,17 @@ void Scheduler::PeriodicCheck(Time_t now) {
                 //If it's asleep, or overcommitted, skip it. It's obviously not the best
                 continue;
             }
+
             if (machine_info.active_tasks >= machine_info.num_cpus) continue;
 
-            if (GPU_Capable && machine_info.gpus) score += 1000;
+            bool has_gpu = machine_info.gpus;
 
-            // prefer less loaded machines
-            score -= machine_info.active_tasks * 10;
-
-            // prefer higher performance for SLA0/SLA1
-            if ((sla_type == SLA0 || sla_type == SLA1) && machine_info.performance[0] >= 1000) score += 100;
-
-            if (score > highest_score) {
-                highest_score = score;
-                best_vm = i; 
+            if (best_vm == -1 ||
+                (GPU_Capable && has_gpu && !best_has_gpu) ||
+                (has_gpu == best_has_gpu && machine_info.active_tasks < fewest_tasks)) {
+                best_vm = i;
+                fewest_tasks = machine_info.active_tasks;
+                best_has_gpu = has_gpu;
             }
 
         }
@@ -332,32 +268,29 @@ void Scheduler::PeriodicCheck(Time_t now) {
         // MACHINE PORTION!
         fewest_tasks = 0xFFFFFFFF; //placeholder, reset
         // highest_leftover_mem = -1;
-        highest_score = -1000000000;
         MachineId_t best_machine = 0xFFFFFFFF; //placeholder
+        best_has_gpu = false;
         for (int i = 0; i < machines.size(); i++) {
             //Get the machine's info
             MachineInfo_t machine_info = Machine_GetInfo(machines[i]);
-            int score = 0;
+
             //Check compatibility between CPU and VM type
-            if (machine_info.cpu != cpu_type || machine_info.s_state != S0 || machine_info.memory_used + memory + VM_MEMORY_OVERHEAD> machine_info.memory_size) {
+            if (machine_info.cpu != cpu_type || machine_info.s_state != S0 || machine_info.memory_used + memory + VM_MEMORY_OVERHEAD > machine_info.memory_size) {
                 //If it's not compatible, or asleep, or overcommitted, skip it
                 continue;
             }
+
             if (machine_info.active_tasks >= machine_info.num_cpus) continue;
 
-            if (GPU_Capable && machine_info.gpus) score += 1000;
+            bool has_gpu = machine_info.gpus;
 
-            // prefer less loaded machines
-            score -= machine_info.active_tasks * 10;
-
-            // prefer higher performance for SLA0/SLA1
-            if ((sla_type == SLA0 || sla_type == SLA1) && machine_info.performance[0] >= 1000) score += 100;
-
-            if (score > highest_score) {
-                highest_score = score;
+            if (best_vm == -1 ||
+                (GPU_Capable && has_gpu && !best_has_gpu) ||
+                (has_gpu == best_has_gpu && machine_info.active_tasks < fewest_tasks)) {
                 best_machine = machines[i];
+                fewest_tasks = machine_info.active_tasks;
+                best_has_gpu = has_gpu;
             }
-
         }
 
         //There was a best machine that was found
@@ -392,7 +325,7 @@ void Scheduler::PeriodicCheck(Time_t now) {
             break;
         }
     }
-    
+
 }
 
 void Scheduler::Shutdown(Time_t time) {
