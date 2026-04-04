@@ -9,12 +9,13 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <limits>
 
 #include "Interfaces.h"
 
 class Scheduler {
 public:
-    Scheduler() {}
+    Scheduler() : total_machines(0) {}
 
     void Init();
     void MigrationComplete(Time_t time, VMId_t vm_id);
@@ -22,19 +23,17 @@ public:
     void PeriodicCheck(Time_t now);
     void Shutdown(Time_t now);
     void TaskComplete(Time_t now, TaskId_t task_id);
-    void OnMachineReady(Time_t time, MachineId_t machine_id);
-    void RelieveMemPressure(Time_t time, MachineId_t machine_id);
-    bool vm_ready_for_task(VMId_t vm_id);
-    MachineId_t findMachine(VMId_t vm_id, VMInfo_t vm_info, MachineId_t source, Time_t now);
+    void OnMachineReady(Time_t now, MachineId_t machine_id);
+    void BoostMachineForSlaTask(TaskId_t task_id);
 
 private:
-    void updateUtil(double update, MachineId_t id);
+    std::vector<bool> pool_machine;
+    std::vector<VMId_t> vm_for_machine;
+    std::unordered_map<TaskId_t, MachineId_t> task_to_machine;
+    std::unordered_map<MachineId_t, TaskId_t> pending_wake_task;
+    std::unordered_set<MachineId_t> waking;
 
-    std::vector<VMId_t> vms;
-    std::vector<MachineId_t> machines;
-
-    std::unordered_set<MachineId_t> sleeping;
-
+    unsigned total_machines;
 };
 
 #endif /* Scheduler_hpp */
