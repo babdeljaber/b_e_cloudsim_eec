@@ -17,6 +17,7 @@
 
 #include <string>
 #include <stdexcept>
+#include <cstdint>
 
 #include "SimTypes.h"
 

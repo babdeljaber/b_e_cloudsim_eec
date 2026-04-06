@@ -1,5 +1,5 @@
 //
-//  Scheduler_alt.cpp
+//  Scheduler.cpp
 //  CloudSim
 //
 //  Created by ELMOOTAZBELLAH ELNOZAHY on 10/20/24.
@@ -711,7 +711,7 @@ void Scheduler::RelieveMemPressure(Time_t time, MachineId_t machine_id) {
 
         MachineId_t dest = 0xFFFFFFFF;
         dest = findMachine(vm_id, vm_info, machine_id, time);
-        if (dest != 0xFFFFFFFF) {
+        if (dest == 0xFFFFFFFF) {
             continue;
         }
         TryMigrate(vm_id, dest, time);
